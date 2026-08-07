@@ -5,7 +5,6 @@ import com.jcraft.jsch.ChannelSftp;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
 import com.jcraft.jsch.SftpException;
-import java.io.File;
 import fr.ses10doigts.config.SshProperties;
 import fr.ses10doigts.model.TunnelConfig;
 import org.slf4j.Logger;
@@ -14,13 +13,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.OutputStream;
 import java.util.List;
-import java.util.function.Consumer;
 
 /**
  * Service Spring gérant la session SSH et les tunnels port-forwarding.
- * Remplace SshTunnelManager + la boucle principale de SshTunnelDaemon.
  */
 @Service
 public class SshTunnelService {
@@ -31,23 +29,15 @@ public class SshTunnelService {
     private Session session;
     private boolean manualDisconnect = false;
 
-    /** Callback vers le systray/LogWindow pour les messages de log */
-    private Consumer<String> logCallback;
-
     public SshTunnelService(SshProperties props) {
         this.props = props;
     }
-
-    public void setLogCallback(Consumer<String> logCallback) {
-        this.logCallback = logCallback;
-    }
-
-    // ─── Connexion / Déconnexion ──────────────────────────────────────────────
 
     public synchronized void connect() throws Exception {
         if (session != null && session.isConnected()) {
             return;
         }
+
         JSch jsch = new JSch();
         session = jsch.getSession(props.getUser(), props.getHost(), props.getPort());
         session.setPassword(props.getPassword());
@@ -56,9 +46,9 @@ public class SshTunnelService {
 
         for (TunnelConfig tunnel : props.getTunnels()) {
             session.setPortForwardingL(tunnel.getLocalPort(), tunnel.getRemoteHost(), tunnel.getRemotePort());
-            log("Tunnel actif : " + tunnel);
+            logInfo("Tunnel actif : " + tunnel);
         }
-        log("Connecté à " + props.getHost() + ":" + props.getPort());
+        logInfo("Connecte a " + props.getHost() + ":" + props.getPort());
     }
 
     public synchronized void disconnect() {
@@ -69,7 +59,6 @@ public class SshTunnelService {
     public synchronized void reconnect() {
         manualDisconnect = false;
         closeSession();
-        // La prochaine itération du scheduler reconnectera
     }
 
     public synchronized boolean isConnected() {
@@ -84,43 +73,25 @@ public class SshTunnelService {
         return props.getTunnels();
     }
 
-    // ─── Boucle de reconnexion automatique (@Scheduled) ───────────────────────
-
-    /**
-     * Vérifie l'état de la connexion toutes les N secondes (ssh.check-interval).
-     * Reconnecte automatiquement si déconnecté et pas en mode déconnexion manuelle.
-     * Utilise fixedDelayString pour lire l'intervalle depuis les propriétés.
-     */
     @Scheduled(fixedDelayString = "#{sshProperties.checkInterval * 1000}")
     public void checkConnection() {
         if (!isConnected() && !manualDisconnect) {
             try {
-                log("Tentative de connexion...");
+                logInfo("Tentative de connexion...");
                 connect();
             } catch (Exception e) {
-                log("Erreur de connexion : " + e.getMessage());
+                logInfo("Erreur de connexion : " + e.getMessage());
                 closeSession();
             }
         }
     }
 
-    // ─── Exécution de commandes SSH ───────────────────────────────────────────
-
-    /**
-     * Exécute une commande sur le serveur distant et retourne la sortie (stdout + stderr).
-     *
-     * @param command  La commande shell à exécuter
-     * @param sudoPassword  Si non null, envoyé sur stdin (pour les commandes sudo)
-     * @return La sortie combinée de la commande
-     */
     public String executeCommand(String command, String sudoPassword) throws Exception {
         if (!isConnected()) {
-            throw new IllegalStateException("Non connecté au serveur SSH");
+            throw new IllegalStateException("Non connecte au serveur SSH");
         }
 
         ChannelExec channel = (ChannelExec) session.openChannel("exec");
-
-        // Pour sudo sans TTY, on utilise -S pour lire le password sur stdin
         if (sudoPassword != null) {
             channel.setCommand("sudo -S " + command);
         } else {
@@ -132,9 +103,7 @@ public class SshTunnelService {
         channel.setOutputStream(outputStream);
         channel.setErrStream(errorStream);
 
-        // Récupérer stdin AVANT connect() — contrainte JSch
         OutputStream stdin = channel.getOutputStream();
-
         channel.connect();
 
         if (sudoPassword != null) {
@@ -142,7 +111,6 @@ public class SshTunnelService {
             stdin.flush();
         }
 
-        // Attendre la fin de la commande
         while (!channel.isClosed()) {
             Thread.sleep(100);
         }
@@ -151,9 +119,8 @@ public class SshTunnelService {
         channel.disconnect();
 
         String output = outputStream.toString();
-        String error  = errorStream.toString();
+        String error = errorStream.toString();
 
-        // Filtrer le prompt sudo du stderr
         if (sudoPassword != null && error.contains("[sudo]")) {
             error = error.replaceAll("\\[sudo\\].*?\\n", "").trim();
         }
@@ -164,27 +131,13 @@ public class SshTunnelService {
                 : combined;
     }
 
-    /**
-     * Exécute une commande simple sans sudo.
-     */
     public String executeCommand(String command) throws Exception {
         return executeCommand(command, null);
     }
 
-    // ─── Transfert de fichiers (SFTP) ────────────────────────────────────────
-
-    /**
-     * Transfère un fichier local vers le serveur distant via SFTP.
-     * Réutilise la session SSH existante — pas de nouvelle connexion.
-     * Crée les répertoires distants parents si nécessaire.
-     *
-     * @param localPath   Chemin absolu du fichier local source
-     * @param remotePath  Chemin absolu de destination sur le serveur
-     * @return Message de résultat structuré (✅ ou ❌)
-     */
     public String uploadFile(String localPath, String remotePath) throws Exception {
         if (!isConnected()) {
-            throw new IllegalStateException("Non connecté au serveur SSH");
+            throw new IllegalStateException("Non connecte au serveur SSH");
         }
 
         File localFile = new File(localPath);
@@ -195,7 +148,7 @@ public class SshTunnelService {
             throw new IllegalArgumentException("Le chemin source n'est pas un fichier : " + localPath);
         }
 
-        long fileSize  = localFile.length();
+        long fileSize = localFile.length();
         long startTime = System.currentTimeMillis();
 
         ChannelSftp sftp = null;
@@ -203,7 +156,6 @@ public class SshTunnelService {
             sftp = (ChannelSftp) session.openChannel("sftp");
             sftp.connect();
 
-            // Créer les répertoires distants parents si nécessaire
             int lastSlash = remotePath.lastIndexOf('/');
             if (lastSlash > 0) {
                 mkdirRemote(sftp, remotePath.substring(0, lastSlash));
@@ -211,15 +163,14 @@ public class SshTunnelService {
 
             sftp.put(localPath, remotePath, ChannelSftp.OVERWRITE);
 
-            long   elapsed = System.currentTimeMillis() - startTime;
-            double speed   = elapsed > 0 ? (fileSize / 1024.0 / 1024.0) / (elapsed / 1000.0) : 0;
+            long elapsed = System.currentTimeMillis() - startTime;
+            double speed = elapsed > 0 ? (fileSize / 1024.0 / 1024.0) / (elapsed / 1000.0) : 0;
 
-            String result = String.format("✅ Upload réussi : %s → %s  (%s en %.1fs à %.1f MB/s)",
+            String result = String.format("Upload reussi : %s -> %s (%s en %.1fs a %.1f MB/s)",
                     localFile.getName(), remotePath,
                     formatSize(fileSize), elapsed / 1000.0, speed);
-            log(result);
+            logInfo(result);
             return result;
-
         } finally {
             if (sftp != null && sftp.isConnected()) {
                 sftp.disconnect();
@@ -227,44 +178,48 @@ public class SshTunnelService {
         }
     }
 
-    /**
-     * Crée récursivement les répertoires distants (ignore si déjà existants).
-     */
     private void mkdirRemote(ChannelSftp sftp, String remoteDir) {
         String[] parts = remoteDir.split("/");
         StringBuilder current = new StringBuilder();
         for (String part : parts) {
-            if (part.isEmpty()) { current.append("/"); continue; }
-            if (current.length() > 0 && current.charAt(current.length() - 1) != '/') {
+            if (part.isEmpty()) {
+                current.append("/");
+                continue;
+            }
+            if (!current.isEmpty() && current.charAt(current.length() - 1) != '/') {
                 current.append("/");
             }
             current.append(part);
-            try { sftp.mkdir(current.toString()); }
-            catch (SftpException ignored) { /* répertoire déjà existant — normal */ }
+            try {
+                sftp.mkdir(current.toString());
+            } catch (SftpException ignored) {
+                // Répertoire déjà existant.
+            }
         }
     }
 
     private String formatSize(long bytes) {
-        if (bytes < 1_024L)                   return bytes + " B";
-        if (bytes < 1_024L * 1_024)           return String.format("%.1f KB", bytes / 1_024.0);
-        if (bytes < 1_024L * 1_024 * 1_024)   return String.format("%.1f MB", bytes / (1_024.0 * 1_024));
+        if (bytes < 1_024L) {
+            return bytes + " B";
+        }
+        if (bytes < 1_024L * 1_024) {
+            return String.format("%.1f KB", bytes / 1_024.0);
+        }
+        if (bytes < 1_024L * 1_024 * 1_024) {
+            return String.format("%.1f MB", bytes / (1_024.0 * 1_024));
+        }
         return String.format("%.1f GB", bytes / (1_024.0 * 1_024 * 1_024));
     }
-
-    // ─── Helpers ─────────────────────────────────────────────────────────────
 
     private synchronized void closeSession() {
         if (session != null && session.isConnected()) {
             session.disconnect();
-            log("Connexion SSH fermée.");
+            logInfo("Connexion SSH fermee.");
         }
         session = null;
     }
 
-    private void log(String message) {
+    private void logInfo(String message) {
         log.info(message);
-        if (logCallback != null) {
-            logCallback.accept(message);
-        }
     }
 }

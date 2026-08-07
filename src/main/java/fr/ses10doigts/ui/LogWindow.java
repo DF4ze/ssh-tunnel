@@ -4,14 +4,16 @@ import org.springframework.stereotype.Component;
 
 import javax.swing.*;
 import javax.swing.text.DefaultCaret;
+import javax.swing.text.Document;
 import java.awt.*;
 
 /**
- * Fenêtre de logs Swing (cachée par défaut, accessible via le systray).
- * Inchangée fonctionnellement par rapport à v1.
+ * Fenêtre de logs Swing, accessible via le systray.
  */
 @Component
 public class LogWindow {
+
+    private static final int MAX_TEXT_LENGTH = 200_000;
 
     private final JFrame frame;
     private final JTextArea textArea;
@@ -36,11 +38,24 @@ public class LogWindow {
         SwingUtilities.invokeLater(() -> frame.setVisible(true));
     }
 
-    public void hideWindow() {
-        SwingUtilities.invokeLater(() -> frame.setVisible(false));
+    public void appendLogLine(String message) {
+        SwingUtilities.invokeLater(() -> {
+            textArea.append(message + "\n");
+            trimIfNeeded();
+        });
     }
 
-    public void log(String message) {
-        SwingUtilities.invokeLater(() -> textArea.append(message + "\n"));
+    private void trimIfNeeded() {
+        Document document = textArea.getDocument();
+        int extraChars = document.getLength() - MAX_TEXT_LENGTH;
+        if (extraChars <= 0) {
+            return;
+        }
+
+        try {
+            document.remove(0, extraChars);
+        } catch (Exception ignored) {
+            // Ne pas casser l'affichage des logs sur un échec ponctuel de trim.
+        }
     }
 }
