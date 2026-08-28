@@ -5,12 +5,10 @@ import com.jcraft.jsch.ChannelSftp;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
 import com.jcraft.jsch.SftpException;
-import fr.ses10doigts.config.SshProperties;
+import fr.ses10doigts.model.SshHostConfig;
 import fr.ses10doigts.model.TunnelConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -18,19 +16,26 @@ import java.io.OutputStream;
 import java.util.List;
 
 /**
- * Service Spring gérant la session SSH et les tunnels port-forwarding.
+ * Encapsule une session SSH (JSch) vers UN hôte distant : connexion, tunnels
+ * port-forwarding, exécution de commandes et upload SFTP.
+ *
+ * Une instance par hôte configuré (voir SshHostConfig / ssh.hosts[n].*).
+ * Gérée par SshConnectionManager — ne pas instancier directement ailleurs.
  */
-@Service
-public class SshTunnelService {
+public class SshHostSession {
 
-    private static final Logger log = LoggerFactory.getLogger(SshTunnelService.class);
+    private static final Logger log = LoggerFactory.getLogger(SshHostSession.class);
 
-    private final SshProperties props;
+    private final SshHostConfig config;
     private Session session;
     private boolean manualDisconnect = false;
 
-    public SshTunnelService(SshProperties props) {
-        this.props = props;
+    public SshHostSession(SshHostConfig config) {
+        this.config = config;
+    }
+
+    public SshHostConfig getConfig() {
+        return config;
     }
 
     public synchronized void connect() throws Exception {
@@ -39,16 +44,16 @@ public class SshTunnelService {
         }
 
         JSch jsch = new JSch();
-        session = jsch.getSession(props.getUser(), props.getHost(), props.getPort());
-        session.setPassword(props.getPassword());
+        session = jsch.getSession(config.getUser(), config.getHost(), config.getPort());
+        session.setPassword(config.getPassword());
         session.setConfig("StrictHostKeyChecking", "no");
         session.connect();
 
-        for (TunnelConfig tunnel : props.getTunnels()) {
+        for (TunnelConfig tunnel : config.getTunnels()) {
             session.setPortForwardingL(tunnel.getLocalPort(), tunnel.getRemoteHost(), tunnel.getRemotePort());
             logInfo("Tunnel actif : " + tunnel);
         }
-        logInfo("Connecte a " + props.getHost() + ":" + props.getPort());
+        logInfo("Connecté à " + config.getHost() + ":" + config.getPort());
     }
 
     public synchronized void disconnect() {
@@ -70,10 +75,10 @@ public class SshTunnelService {
     }
 
     public List<TunnelConfig> getTunnels() {
-        return props.getTunnels();
+        return config.getTunnels();
     }
 
-    @Scheduled(fixedDelayString = "#{sshProperties.checkInterval * 1000}")
+    /** Appelé périodiquement par SshConnectionManager pour la reconnexion automatique. */
     public void checkConnection() {
         if (!isConnected() && !manualDisconnect) {
             try {
@@ -88,7 +93,7 @@ public class SshTunnelService {
 
     public String executeCommand(String command, String sudoPassword) throws Exception {
         if (!isConnected()) {
-            throw new IllegalStateException("Non connecte au serveur SSH");
+            throw new IllegalStateException("Non connecté à l'hôte SSH '" + config.getId() + "'");
         }
 
         ChannelExec channel = (ChannelExec) session.openChannel("exec");
@@ -137,7 +142,7 @@ public class SshTunnelService {
 
     public String uploadFile(String localPath, String remotePath) throws Exception {
         if (!isConnected()) {
-            throw new IllegalStateException("Non connecte au serveur SSH");
+            throw new IllegalStateException("Non connecté à l'hôte SSH '" + config.getId() + "'");
         }
 
         File localFile = new File(localPath);
@@ -214,12 +219,12 @@ public class SshTunnelService {
     private synchronized void closeSession() {
         if (session != null && session.isConnected()) {
             session.disconnect();
-            logInfo("Connexion SSH fermee.");
+            logInfo("Connexion SSH fermée.");
         }
         session = null;
     }
 
     private void logInfo(String message) {
-        log.info(message);
+        log.info("[{}] {}", config.getId(), message);
     }
 }

@@ -4,7 +4,7 @@ import fr.ses10doigts.config.GatewayProperties;
 import fr.ses10doigts.logging.LogWindowSink;
 import fr.ses10doigts.model.TunnelConfig;
 import fr.ses10doigts.service.MaintenanceService;
-import fr.ses10doigts.service.SshTunnelService;
+import fr.ses10doigts.service.SshConnectionManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -28,7 +28,10 @@ public class TrayManager {
 
     private static final Logger log = LoggerFactory.getLogger(TrayManager.class);
 
-    private final SshTunnelService sshService;
+    /** La systray pilote uniquement l'hôte historique (VPS) — pas encore multi-hôtes. */
+    private static final String HOST = SshConnectionManager.DEFAULT_HOST;
+
+    private final SshConnectionManager connectionManager;
     private final LogWindow logWindow;
     private final GatewayProperties gatewayProperties;
 
@@ -39,9 +42,9 @@ public class TrayManager {
     private Image iconGreen;
     private Image iconRed;
 
-    public TrayManager(SshTunnelService sshService, MaintenanceService maintenanceService,
+    public TrayManager(SshConnectionManager connectionManager, MaintenanceService maintenanceService,
                        LogWindow logWindow, GatewayProperties gatewayProperties) {
-        this.sshService = sshService;
+        this.connectionManager = connectionManager;
         this.logWindow = logWindow;
         this.gatewayProperties = gatewayProperties;
     }
@@ -74,7 +77,7 @@ public class TrayManager {
         MenuItem disconnectItem = new MenuItem("Deconnecter");
         disconnectItem.addActionListener(e -> {
             log.info("Deconnexion manuelle demandee depuis la systray.");
-            sshService.disconnect();
+            connectionManager.disconnect(HOST);
             updateStatus();
         });
         popupMenu.add(disconnectItem);
@@ -82,7 +85,7 @@ public class TrayManager {
         MenuItem reconnectItem = new MenuItem("Reconnecter");
         reconnectItem.addActionListener(e -> {
             log.info("Reconnexion manuelle demandee depuis la systray.");
-            sshService.reconnect();
+            connectionManager.reconnect(HOST);
         });
         popupMenu.add(reconnectItem);
 
@@ -91,7 +94,8 @@ public class TrayManager {
             log.info("Redemarrage de Tor demande depuis la systray.");
             new Thread(() -> {
                 try {
-                    String result = sshService.executeCommand("systemctl restart tor", gatewayProperties.getSudoPassword());
+                    String sudoPassword = connectionManager.getConfig(HOST).getSudoPassword();
+                    String result = connectionManager.executeCommand(HOST, "systemctl restart tor", sudoPassword);
                     log.info("Tor redemarre. {}", result.isEmpty() ? "OK" : result);
                 } catch (Exception ex) {
                     log.error("Erreur pendant le redemarrage de Tor : {}", ex.getMessage());
@@ -158,8 +162,8 @@ public class TrayManager {
             return;
         }
 
-        boolean connected = sshService.isConnected();
-        List<TunnelConfig> tunnels = sshService.getTunnels();
+        boolean connected = connectionManager.isConnected(HOST);
+        List<TunnelConfig> tunnels = connectionManager.getTunnels(HOST);
 
         EventQueue.invokeLater(() -> {
             trayIcon.setToolTip("SSH Tunnel Gateway - " + (connected ? "Connecte" : "Deconnecte"));

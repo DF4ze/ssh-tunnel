@@ -38,9 +38,12 @@ public class PlaybookService {
     private static final Logger log = LoggerFactory.getLogger(PlaybookService.class);
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private final PlaybookProperties   props;
-    private final SshTunnelService     sshService;
-    private final ObjectMapper         mapper = new ObjectMapper();
+    /** Le CI/CD déploie uniquement sur l'hôte historique (VPS) — pas encore multi-hôtes. */
+    private static final String HOST = SshConnectionManager.DEFAULT_HOST;
+
+    private final PlaybookProperties     props;
+    private final SshConnectionManager   connectionManager;
+    private final ObjectMapper           mapper = new ObjectMapper();
 
     /** Opérations chargées depuis playbook.json */
     private Map<String, PlaybookOperation> operations = new LinkedHashMap<>();
@@ -48,9 +51,9 @@ public class PlaybookService {
     /** Opérations en cours d'exécution (évite les lancements en double) */
     private final Set<String> running = ConcurrentHashMap.newKeySet();
 
-    public PlaybookService(PlaybookProperties props, SshTunnelService sshService) {
-        this.props      = props;
-        this.sshService = sshService;
+    public PlaybookService(PlaybookProperties props, SshConnectionManager connectionManager) {
+        this.props             = props;
+        this.connectionManager = connectionManager;
     }
 
     // ─── Chargement ──────────────────────────────────────────────────────────
@@ -221,7 +224,7 @@ public class PlaybookService {
         return switch (step.getType()) {
             case "local"  -> executeLocal(step.getCommand(), logOut);
             case "remote" -> executeRemote(step.getCommand());
-            case "upload" -> sshService.uploadFile(step.getLocalPath(), step.getRemotePath());
+            case "upload" -> connectionManager.uploadFile(HOST, step.getLocalPath(), step.getRemotePath());
             default       -> throw new IllegalArgumentException("Type de step inconnu : '" + step.getType() + "'");
         };
     }
@@ -268,7 +271,7 @@ public class PlaybookService {
     }
 
     private String executeRemote(String command) throws Exception {
-        return sshService.executeCommand(command);
+        return connectionManager.executeCommand(HOST, command);
     }
 
     // ─── Utilitaires ─────────────────────────────────────────────────────────

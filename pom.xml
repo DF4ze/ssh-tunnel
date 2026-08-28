@@ -13,7 +13,7 @@
 
     <groupId>fr.ses10doigts</groupId>
     <artifactId>ssh-tunnel-gateway</artifactId>
-    <version>1.3.0</version>
+    <version>1.4.0</version>
 
     <properties>
         <java.version>17</java.version>
@@ -50,6 +50,17 @@
             <groupId>com.jcraft</groupId>
             <artifactId>jsch</artifactId>
             <version>0.1.55</version>
+        </dependency>
+
+        <!-- Driver MySQL + pool de connexions pour l'acces en lecture seule a la DB locale (tradeio5) -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
         </dependency>
 
         <!-- Configuration processor pour @ConfigurationProperties -->

@@ -17,9 +17,10 @@ public class McpConfig {
     @Bean
     public ToolCallbackProvider gatewayTools(McpGatewayTools mcpGatewayTools,
                                              LocalAccessTools localAccessTools,
+                                             LocalDbTools localDbTools,
                                              PlaybookTools playbookTools) {
         return MethodToolCallbackProvider.builder()
-                .toolObjects(mcpGatewayTools, localAccessTools, playbookTools)
+                .toolObjects(mcpGatewayTools, localAccessTools, localDbTools, playbookTools)
                 .build();
     }
 }
