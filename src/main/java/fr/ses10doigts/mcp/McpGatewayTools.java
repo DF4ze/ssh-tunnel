@@ -207,8 +207,11 @@ public class McpGatewayTools {
             (préférer getAllServicesStatus/getServiceLogs pour les services systemd).
             Pour exécuter la commande en tant qu'un autre utilisateur système (ex: un
             compte de service comme agentvps), renseigner runAsUser : la commande est
-            alors lancée via "sudo -u <runAsUser>" en réutilisant le sudo-password déjà
-            configuré pour l'hôte. Échoue proprement si aucun sudo-password n'est configuré.
+            alors lancée via "sudo -u <runAsUser> -- bash -c '<command>'" en réutilisant le
+            sudo-password déjà configuré pour l'hôte. L'enveloppe bash -c garantit qu'une
+            commande composée (&&, ;, |, etc.) s'exécute ENTIÈREMENT sous runAsUser — pas
+            seulement son premier segment. Échoue proprement si aucun sudo-password n'est
+            configuré pour l'hôte.
             """)
     public String execCommand(
             @ToolParam(description = "Commande shell à exécuter sur le serveur distant") String command,
@@ -222,7 +225,11 @@ public class McpGatewayTools {
                     return "❌ Aucun sudo-password configuré pour l'hôte '" + resolvedHost
                             + "' : impossible d'exécuter en tant que '" + runAsUser + "'.";
                 }
-                String sudoCommand = "-u " + runAsUser + " -- " + command;
+                // bash -c englobant : garantit que TOUTE la commande (y compris &&, ;, |)
+                // s'exécute sous runAsUser, pas seulement le premier segment avant le premier
+                // opérateur shell (sudo ne s'applique sinon qu'à la commande simple qui suit).
+                String quotedCommand = "'" + command.replace("'", "'\''") + "'";
+                String sudoCommand = "-u " + runAsUser + " -- bash -c " + quotedCommand;
                 return connectionManager.executeCommand(resolvedHost, sudoCommand, sudoPassword);
             }
             return connectionManager.executeCommand(resolvedHost, command);

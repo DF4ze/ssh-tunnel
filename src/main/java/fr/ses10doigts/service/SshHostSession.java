@@ -127,7 +127,11 @@ public class SshHostSession {
         String error = errorStream.toString();
 
         if (sudoPassword != null && error.contains("[sudo]")) {
-            error = error.replaceAll("\\[sudo\\].*?\\n", "").trim();
+            // Bannière de prompt sudo ("[sudo] Mot de passe de X :") — pas toujours suivie
+            // d'un \n (sudo n'en émet pas quand rien d'autre n'est écrit sur stderr après),
+            // donc le \n de fin doit être optionnel pour que le nettoyage s'applique aussi
+            // en cas de succès silencieux.
+            error = error.replaceAll("(?m)^\\[sudo\\][^\\r\\n]*\\r?\\n?", "").trim();
         }
 
         String combined = (output + (error.isEmpty() ? "" : "\n[stderr] " + error)).trim();
