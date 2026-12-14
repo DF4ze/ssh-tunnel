@@ -2,8 +2,7 @@ package fr.ses10doigts.service;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import fr.ses10doigts.config.LocalDbProperties;
-import jakarta.annotation.PostConstruct;
+import fr.ses10doigts.config.DbProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,29 +13,24 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
- * Accès en lecture seule à la base de données MySQL locale (tradeio5).
+ * Accès en lecture seule aux bases MySQL / MariaDB déclarées dans {@link DbProperties}.
  *
- * Le pool de connexions est créé au démarrage MAIS ne tente aucune connexion
- * réelle à ce moment-là (HikariConfig.initializationFailTimeout = -1) : si la
- * base n'est pas démarrée, la gateway démarre quand même normalement. La
- * connexion n'est tentée qu'au moment d'une requête effective, avec un
- * timeout court (local-db.connection-timeout-ms), et toute erreur SQL est
- * renvoyée comme un message clair plutôt que de remonter une exception qui
- * casserait l'appel MCP.
+ * Un pool par cible, créé au premier appel : la gateway démarre même si une base (ou son tunnel) est indisponible,
+ * et toute erreur est renvoyée en message texte.
  *
- * Sécurité : seules les requêtes de lecture (SELECT/SHOW/DESCRIBE/EXPLAIN)
- * sont acceptées, une seule instruction à la fois — voir {@link #validateReadOnly}.
- * Cette validation applicative est la SEULE barrière : le compte MySQL utilisé
- * (klm) a par ailleurs des droits d'écriture sur la base. Ne pas l'affaiblir
- * sans recréer un compte MySQL dédié en lecture seule côté serveur.
+ * Sécurité : seules les lectures (SELECT/SHOW/DESCRIBE/EXPLAIN), une instruction à la fois — voir
+ * {@link #validateReadOnly}. Ce filtre n'est pas un garde-fou suffisant pour une base de production : la cible
+ * doit utiliser un compte en SELECT seul.
  */
 @Service
-public class LocalDbService {
+public class DbService {
 
-    private static final Logger log = LoggerFactory.getLogger(LocalDbService.class);
+    private static final Logger log = LoggerFactory.getLogger(DbService.class);
 
     private static final Pattern ALLOWED_START =
             Pattern.compile("^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\\b", Pattern.CASE_INSENSITIVE);
@@ -46,39 +40,31 @@ public class LocalDbService {
           + "OUTFILE|DUMPFILE|LOAD_FILE)\\b",
             Pattern.CASE_INSENSITIVE);
 
-    private final LocalDbProperties props;
-    private volatile HikariDataSource dataSource;
+    private final DbProperties props;
+    private final Map<String, HikariDataSource> pools = new ConcurrentHashMap<>();
 
-    public LocalDbService(LocalDbProperties props) {
+    public DbService(DbProperties props) {
         this.props = props;
-    }
-
-    @PostConstruct
-    void init() {
-        if (!props.isConfigured()) {
-            log.info("local-db.url non configuré — l'accès DB locale (queryLocalDb) est désactivé.");
-            return;
-        }
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl(props.getUrl());
-        cfg.setUsername(props.getUsername());
-        cfg.setPassword(props.getPassword());
-        cfg.setMaximumPoolSize(props.getMaxPoolSize());
-        cfg.setMinimumIdle(0);
-        cfg.setConnectionTimeout(props.getConnectionTimeoutMs());
-        cfg.setPoolName("local-db-pool");
-        // Ne jamais tester la connexion à la création du pool : si la DB est arrêtée,
-        // le pool se crée quand même et la gateway démarre normalement.
-        cfg.setInitializationFailTimeout(-1);
-        this.dataSource = new HikariDataSource(cfg);
-        log.info("Pool de connexions DB locale initialisé (lazy, connexion non testée) pour {}", props.getUrl());
     }
 
     @PreDestroy
     void shutdown() {
-        if (dataSource != null) {
-            dataSource.close();
-        }
+        pools.values().forEach(HikariDataSource::close);
+    }
+
+    private HikariDataSource createPool(String name, DbProperties.Target target) {
+        HikariConfig cfg = new HikariConfig();
+        cfg.setJdbcUrl(target.getUrl());
+        cfg.setUsername(target.getUsername());
+        cfg.setPassword(target.getPassword());
+        cfg.setMaximumPoolSize(props.getMaxPoolSize());
+        cfg.setMinimumIdle(0);
+        cfg.setConnectionTimeout(props.getConnectionTimeoutMs());
+        cfg.setPoolName("db-" + name);
+        cfg.setReadOnly(true);
+        cfg.setInitializationFailTimeout(-1);
+        log.info("Pool DB '{}' initialisé pour {}", name, target.getUrl());
+        return new HikariDataSource(cfg);
     }
 
     /**
@@ -107,13 +93,17 @@ public class LocalDbService {
     }
 
     /**
-     * Exécute une requête de lecture seule et retourne le résultat formaté en tableau texte.
-     * Ne lève jamais d'exception : toute erreur (validation, DB indisponible, SQL invalide)
-     * est renvoyée comme message texte préfixé par "❌".
+     * Exécute une requête de lecture seule sur une cible et retourne le résultat en tableau texte.
+     * Ne lève pas d'exception : toute erreur est renvoyée comme message préfixé par "❌".
+     *
+     * @param target nom de la cible ; nul ou vide = {@code db.default-target}
      */
-    public String executeReadOnlyQuery(String sql) {
-        if (!props.isConfigured()) {
-            return "❌ Accès DB locale non configuré (local-db.url absent d'application.properties).";
+    public String executeReadOnlyQuery(String sql, String target) {
+        String name = target == null || target.isBlank() ? props.getDefaultTarget() : target.trim().toLowerCase();
+        DbProperties.Target config = props.getTargets().get(name);
+        if (config == null || config.getUrl() == null || config.getUrl().isBlank()) {
+            return "❌ Cible DB '" + name + "' non configurée (db.targets." + name + ".url). Cibles déclarées : "
+                    + String.join(", ", props.getTargets().keySet());
         }
         try {
             validateReadOnly(sql);
@@ -126,7 +116,7 @@ public class LocalDbService {
             cleaned = cleaned.substring(0, cleaned.length() - 1);
         }
 
-        try (Connection conn = dataSource.getConnection();
+        try (Connection conn = pools.computeIfAbsent(name, n -> createPool(n, config)).getConnection();
              Statement stmt = conn.createStatement()) {
 
             stmt.setQueryTimeout(props.getQueryTimeoutSeconds());
@@ -140,20 +130,21 @@ public class LocalDbService {
             }
 
         } catch (SQLException e) {
-            return dbErrorMessage(e);
+            return dbErrorMessage(name, config, e);
         }
     }
 
-    private String dbErrorMessage(SQLException e) {
+    private String dbErrorMessage(String name, DbProperties.Target target, SQLException e) {
         String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         String lower = msg.toLowerCase();
         if (lower.contains("communications link failure")
                 || lower.contains("connection refused")
-                || lower.contains("could not create connection")) {
-            return "❌ Impossible de se connecter à la base locale (" + props.getUrl() + "). "
-                 + "Le service MySQL est probablement arrêté sur la machine. Détail : " + msg;
+                || lower.contains("could not create connection")
+                || lower.contains("request timed out")) {
+            return "❌ Base '" + name + "' injoignable (" + target.getUrl() + "). "
+                 + "Service arrêté, tunnel SSH coupé ou identifiants refusés. Détail : " + msg;
         }
-        return "❌ Erreur SQL : " + msg;
+        return "❌ Erreur SQL (" + name + ") : " + msg;
     }
 
     private String formatResultSet(ResultSet rs, int maxRows) throws SQLException {

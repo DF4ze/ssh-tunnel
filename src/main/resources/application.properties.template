@@ -26,6 +26,22 @@ gateway.sudo-password=YOUR_SUDO_PASSWORD
 # Whitelist des services séparés par des virgules
 gateway.managed-services=tor,mariadb
 
+# ─── Bases interrogeables par queryDb (lecture seule) ──────────────────────────
+db.default-target=local
+db.max-rows=200
+db.query-timeout-seconds=10
+db.connection-timeout-ms=3000
+db.max-pool-size=3
+
+db.targets.local.url=jdbc:mysql://localhost:3306/YOUR_DB
+db.targets.local.username=YOUR_DB_USER
+db.targets.local.password=
+
+# Base distante via un tunnel SSH ci-dessus : utiliser un compte en SELECT seul
+db.targets.vps.url=jdbc:mysql://127.0.0.1:3307/YOUR_DB
+db.targets.vps.username=YOUR_READONLY_USER
+db.targets.vps.password=
+
 # ─── Logging ──────────────────────────────────────────────────────────────────
 logging.level.root=WARN
 logging.level.fr.ses10doigts=INFO
