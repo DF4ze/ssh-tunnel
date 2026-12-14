@@ -116,12 +116,15 @@ public class SshHostSession {
             stdin.flush();
         }
 
-        while (!channel.isClosed()) {
-            Thread.sleep(100);
+        int exitStatus;
+        try {
+            while (!channel.isClosed()) {
+                Thread.sleep(100);
+            }
+            exitStatus = channel.getExitStatus();
+        } finally {
+            channel.disconnect();
         }
-
-        int exitStatus = channel.getExitStatus();
-        channel.disconnect();
 
         String output = outputStream.toString();
         String error = errorStream.toString();

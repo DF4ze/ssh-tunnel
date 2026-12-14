@@ -33,6 +33,12 @@ public class PlaybookStep {
     /** Description facultative du step (affichée dans les logs) */
     private String description;
 
+    /** Timeout du step en secondes (local : défaut 2400, remote : défaut 300). */
+    private Integer timeoutSec;
+
+    /** Pour type "remote" : exécute via sudo -u <runAsUser> (ex: root). */
+    private String runAsUser;
+
     public String getType()                     { return type; }
     public void setType(String type)            { this.type = type; }
 
@@ -44,6 +50,12 @@ public class PlaybookStep {
 
     public String getRemotePath()               { return remotePath; }
     public void setRemotePath(String remotePath){ this.remotePath = remotePath; }
+
+    public String getRunAsUser()                { return runAsUser; }
+    public void setRunAsUser(String u)          { this.runAsUser = u; }
+
+    public Integer getTimeoutSec()              { return timeoutSec; }
+    public void setTimeoutSec(Integer t)        { this.timeoutSec = t; }
 
     public String getDescription()              { return description; }
     public void setDescription(String desc)     { this.description = desc; }
